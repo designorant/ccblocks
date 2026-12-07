@@ -2,7 +2,6 @@
 .gitignore
 
 # Agents
-.checkmate/
 .claude/
 AGENTS.md
 CLAUDE.md
@@ -16,3 +15,6 @@ GEMINI.md
 # Logs and temporary files
 *.log
 .DS_Store
+
+# Worktrees
+.worktrees/
