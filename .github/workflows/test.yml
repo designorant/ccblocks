@@ -15,7 +15,7 @@ jobs:
     name: Shellcheck
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Run shellcheck
         run: |
@@ -26,12 +26,12 @@ jobs:
     name: Format Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install shfmt
         run: |
-          curl -fsSLo shfmt https://github.com/mvdan/sh/releases/download/v3.8.0/shfmt_v3.8.0_linux_amd64
-          echo "27b3c6f9d9592fc5b4856c341d1ff2c88856709b9e76469313642a1d7b558fe0  shfmt" | sha256sum -c
+          curl -fsSLo shfmt https://github.com/mvdan/sh/releases/download/v3.15.0/shfmt_v3.15.0_linux_amd64
+          echo "f2492d84c0608cccadabf7b1f94f0b669352f17c5d19ecac5f1418b6835f5e41  shfmt" | sha256sum -c
           chmod +x shfmt
           sudo mv shfmt /usr/local/bin/
           shfmt --version
@@ -48,16 +48,12 @@ jobs:
         os: [ubuntu-latest, macos-latest]
 
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Homebrew (Linux)
+      # ubuntu-latest ships Homebrew, but outside PATH.
+      - name: Put Homebrew on PATH (Linux)
         if: runner.os == 'Linux'
-        run: |
-          curl -fsSLo /tmp/homebrew-install.sh https://raw.githubusercontent.com/Homebrew/install/93a25fd2d2fdb86422303c292b9223f84ef23eaf/install.sh
-          echo "17f204b128869ec71e6b650051f1e65ef5b74cf994c2ff8b919103241554dd2f  /tmp/homebrew-install.sh" | sha256sum -c
-          /bin/bash /tmp/homebrew-install.sh </dev/null
-          echo "/home/linuxbrew/.linuxbrew/bin" >> $GITHUB_PATH
-          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+        run: echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         run: make install-deps

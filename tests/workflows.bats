@@ -40,12 +40,19 @@ teardown() {
 	done <<<"$output"
 }
 
-@test "test workflow pins and verifies the Homebrew installer" {
-	run grep -Eq 'raw.githubusercontent.com/Homebrew/install/[0-9a-f]{40}/install\.sh' "$TEST_WORKFLOW"
-	assert_success
+@test "test workflow uses the runner's Homebrew and downloads no installer" {
+	run grep -F 'Homebrew/install' "$TEST_WORKFLOW"
+	assert_failure
 
-	run grep -Eq 'sha256sum[[:space:]]+-c' "$TEST_WORKFLOW"
+	run grep -F '/home/linuxbrew/.linuxbrew/bin' "$TEST_WORKFLOW"
 	assert_success
+}
+
+@test "test workflow verifies the shfmt download" {
+	download_line=$(grep -nF 'mvdan/sh/releases/download' "$TEST_WORKFLOW" | cut -d: -f1)
+	verify_line=$(grep -nE '[0-9a-f]{64}  shfmt" \| sha256sum -c' "$TEST_WORKFLOW" | cut -d: -f1)
+	[ -n "$download_line" ] && [ -n "$verify_line" ]
+	[ "$download_line" -lt "$verify_line" ]
 }
 
 @test "publish workflow only runs for successful push-triggered test runs" {
