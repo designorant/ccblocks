@@ -28,7 +28,7 @@ show_removal_plan() {
 	if [ -f "$CONFIG_PATH" ]; then
 		echo "✅ $SCHEDULER_NAME:"
 		echo "   Location: $CONFIG_PATH"
-		if [[ "$OS_TYPE" == "Darwin" ]] && launchctl list | grep -q "ccblocks"; then
+		if [[ "$OS_TYPE" == "Darwin" ]] && launchctl list | grep "ccblocks" >/dev/null; then
 			echo "   Status: Currently loaded (will be unloaded)"
 		elif [[ "$OS_TYPE" == "Linux" ]] && systemctl --user is-active ccblocks@default.timer &>/dev/null; then
 			echo "   Status: Currently active (will be disabled)"
