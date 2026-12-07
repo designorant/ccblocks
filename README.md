@@ -151,6 +151,8 @@ sudo loginctl enable-linger "$USER"
 
 A trigger missed while the machine was off does not run late: it would start a block outside your chosen hours.
 
+**Known limit:** systemd can fire one trigger at once when you change the schedule ([systemd #31231](https://github.com/systemd/systemd/issues/31231)). It starts one 5-hour block early; the new schedule then runs as written.
+
 **Upgrading on Linux from 1.1.5 or older:** run `ccblocks schedule apply <schedule>` once. It rewrites the unit so the timer survives a reboot and a Homebrew upgrade. `ccblocks status` shows whether autostart is enabled.
 
 **Trigger mechanism:**
@@ -212,7 +214,7 @@ Your schedule is preserved when paused.
 
 macOS:
 ```bash
-launchctl list | grep ccblocks           # Should show loaded
+launchctl print "gui/$(id -u)/ccblocks"  # Should print the job
 ls ~/Library/LaunchAgents/ccblocks.plist # Should exist
 ccblocks status                          # Check detailed status
 ```
@@ -242,12 +244,11 @@ ccblocks requires Claude CLI to be installed and authenticated.
 Homebrew does not remove the scheduled jobs. Remove them first:
 
 ```bash
-# Remove the LaunchAgent or systemd timer
-ccblocks uninstall
-
-# Uninstall the package
-brew uninstall ccblocks
+# Remove the LaunchAgent or systemd timer, then the package
+ccblocks uninstall && brew uninstall ccblocks
 ```
+
+`ccblocks uninstall` exits 0 only when the scheduler is stopped and its files are gone. When it cannot confirm that, or when you cancel, it exits non-zero and `&&` keeps the package in place. An unfinished uninstall prints the step that finishes the job.
 
 `ccblocks uninstall` asks whether to delete `~/.config/ccblocks`. Answer `n` to keep your configuration.
 

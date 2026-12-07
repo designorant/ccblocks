@@ -23,7 +23,7 @@ agent_exists() {
 
 # Check if LaunchAgent is loaded
 agent_loaded() {
-	launchctl list | grep -w "$LABEL" >/dev/null
+	[ "$(launchagent_state "$LABEL")" = "running" ]
 }
 
 # Create LaunchAgent plist
@@ -103,6 +103,9 @@ create_plist() {
 		;;
 	esac
 
+	# A new macOS account has no LaunchAgents directory.
+	mkdir -p "$(dirname "$PLIST_PATH")"
+
 	cat >"$PLIST_PATH" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -165,6 +168,9 @@ create_plist_custom() {
         </dict>"
 	done
 
+	# A new macOS account has no LaunchAgents directory.
+	mkdir -p "$(dirname "$PLIST_PATH")"
+
 	cat >"$PLIST_PATH" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -220,15 +226,24 @@ load_agent() {
 	uid=$(id -u)
 	if launchctl bootstrap "gui/$uid" "$PLIST_PATH" 2>&1; then
 		print_status "LaunchAgent loaded"
-	else
-		print_error "Failed to load LaunchAgent"
-		return 1
+		return 0
 	fi
+
+	# 112: no GUI domain. Over SSH without a desktop login there is nothing
+	# to load into. Any other answer says nothing about the cause.
+	local rc=0
+	launchctl print "gui/$uid" &>/dev/null || rc=$?
+	if [ "$rc" -eq 112 ]; then
+		print_error "No GUI login session for this user. Log in at the Mac's screen, then run the same command again."
+	else
+		print_error "Failed to load LaunchAgent: see the launchctl error above."
+	fi
+	return 1
 }
 
 # Unload LaunchAgent
 unload_agent() {
-	if ! agent_loaded; then
+	if [ "$(launchagent_state "$LABEL")" = "stopped" ]; then
 		print_warning "LaunchAgent not loaded"
 		return 0
 	fi
@@ -236,10 +251,34 @@ unload_agent() {
 	# Use bootout for modern macOS (bootout/bootstrap is more reliable than load/unload)
 	local uid
 	uid=$(id -u)
-	if launchctl bootout "gui/$uid/$LABEL" 2>&1; then
-		print_status "LaunchAgent unloaded"
-	else
-		print_error "Failed to unload LaunchAgent"
+	launchctl bootout "gui/$uid/$LABEL" 2>&1 || true
+
+	# Judge by the job's state, not by bootout's exit code, and give a
+	# draining job time to leave.
+	if ! wait_for_launchagent_gone "$LABEL"; then
+		# The probe says whether launchd holds the job, not whether it runs.
+		local held="unknown"
+		if agent_loaded; then
+			held="loaded"
+		fi
+		print_error "Failed to unload LaunchAgent. Job state now: $held."
+		return 1
+	fi
+	print_status "LaunchAgent unloaded"
+}
+
+# Apply a rewritten plist: the job ends up loaded with the new schedule.
+# Every failure names the state it leaves behind. The same command run again
+# recovers from each of them.
+reload_agent() {
+	if ! unload_agent; then
+		print_error "The new schedule is written, but the old one was not confirmed unloaded. Run the same command again."
+		return 1
+	fi
+
+	# load_agent says why it failed and how to recover.
+	if ! load_agent; then
+		print_error "The new schedule is written, but no schedule is loaded."
 		return 1
 	fi
 }
@@ -268,7 +307,9 @@ status_agent() {
 		return 1
 	fi
 
-	if agent_loaded; then
+	if [ "$(launchagent_state "$LABEL")" = "unknown" ]; then
+		echo "Status: ❓ Unknown (launchctl did not answer)"
+	elif agent_loaded; then
 		echo "Status: ✅ Loaded and active"
 		echo ""
 
@@ -314,7 +355,8 @@ status_agent() {
 
 # Remove LaunchAgent completely
 remove_agent() {
-	if agent_loaded; then
+	# Also unload when the probe failed: only "stopped" means there is no job.
+	if [ "$(launchagent_state "$LABEL")" != "stopped" ]; then
 		unload_agent
 	fi
 
@@ -372,8 +414,7 @@ main() {
 		unload_agent
 		;;
 	reload)
-		unload_agent
-		load_agent
+		reload_agent
 		;;
 	start)
 		start_agent

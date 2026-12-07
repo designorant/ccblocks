@@ -6,84 +6,8 @@ load test_helper
 
 setup() {
 	setup_test_dir
-	export HOME="${TEST_TEMP_DIR}/home"
-	mkdir -p "$HOME"
-
-	# systemctl must never reach a real systemd from a test. The stub models
-	# one user timer whose activity and enablement are separate states:
-	#   active   - the file $STUB_STATE_DIR/active exists
-	#   enabled  - the timers.target.wants link exists
-	#   static   - the timer file has no [Install] section (units from 1.1.5 and older)
-	#   disabled - the timer file has [Install] but no link
-	# Exit codes follow systemctl: is-active gives 3 for inactive and 4 for a
-	# missing unit. STUB_BUS_DOWN=1 makes every call fail as it does without a
-	# reachable user manager.
-	export STUB_STATE_DIR="${TEST_TEMP_DIR}/systemd-state"
-	mkdir -p "$STUB_STATE_DIR" "${TEST_TEMP_DIR}/stubs"
+	install_scheduler_stubs
 	SYSTEMCTL_LOG="${STUB_STATE_DIR}/log"
-	cat >"${TEST_TEMP_DIR}/stubs/systemctl" <<'STUB'
-#!/bin/sh
-timer_file="$HOME/.config/systemd/user/ccblocks@.timer"
-link="$HOME/.config/systemd/user/timers.target.wants/ccblocks@default.timer"
-echo "$*" >>"$STUB_STATE_DIR/log"
-if [ -n "$STUB_BUS_DOWN" ]; then
-	echo "Failed to connect to bus: No medium found" >&2
-	exit 1
-fi
-[ "$1" = "--user" ] && shift
-cmd="$1"
-unit="$2"
-install_state() {
-	if [ ! -f "$timer_file" ]; then
-		echo not-found
-	elif [ -L "$link" ]; then
-		echo enabled
-	elif grep -q '^\[Install\]' "$timer_file"; then
-		echo disabled
-	else
-		echo static
-	fi
-}
-case "$cmd" in
-is-active)
-	if [ -f "$STUB_STATE_DIR/active" ]; then
-		exit 0
-	elif [ -f "$timer_file" ]; then
-		exit 3
-	fi
-	exit 4
-	;;
-is-enabled)
-	state=$(install_state)
-	echo "$state"
-	case "$state" in
-	enabled | static) exit 0 ;;
-	not-found) exit 4 ;;
-	esac
-	exit 1
-	;;
-enable)
-	if grep -q '^\[Install\]' "$timer_file" 2>/dev/null; then
-		mkdir -p "$(dirname "$link")"
-		ln -sf "$timer_file" "$link"
-	fi
-	;;
-disable) [ -f "$timer_file" ] && rm -f "$link" ;;
-start | restart)
-	if [ "$unit" = "ccblocks@default.timer" ]; then
-		[ -f "$timer_file" ] || exit 5
-		: >"$STUB_STATE_DIR/active"
-	fi
-	;;
-stop) [ "$unit" = "ccblocks@default.timer" ] && rm -f "$STUB_STATE_DIR/active" ;;
-cat) cat "$timer_file" ;;
-daemon-reload) ;;
-list-timers) echo "Mon 2026-01-05 06:00:00 UTC 3h left - - ccblocks@default.timer ccblocks@default.service" ;;
-esac
-exit 0
-STUB
-	chmod +x "${TEST_TEMP_DIR}/stubs/systemctl"
-	export PATH="${TEST_TEMP_DIR}/stubs:$PATH"
 
 	UNIT_DIR="$HOME/.config/systemd/user"
 	SERVICE_FILE="$UNIT_DIR/ccblocks@.service"
@@ -93,14 +17,6 @@ STUB
 
 teardown() {
 	teardown_test_dir
-}
-
-# Install the runtime payload under <root>/libexec and print the helper path.
-install_payload() {
-	local root="$1"
-	mkdir -p "$root"
-	cp -R "${PROJECT_ROOT}/libexec" "$root/libexec"
-	printf '%s/systemd-helper.sh\n' "$(cd "$root/libexec/lib" && pwd -P)"
 }
 
 @test "systemd-helper: a Homebrew install records the opt path in ExecStart" {
@@ -333,7 +249,7 @@ plain_helper() {
 	for command in unload disable load enable reload status remove; do
 		STUB_BUS_DOWN=1 run bash "$helper" "$command"
 		assert_failure
-		assert_output --partial "Cannot reach the systemd user manager"
+		assert_output --partial "The systemd user manager did not answer"
 	done
 
 	# Nothing was removed or reported as done.
@@ -456,8 +372,7 @@ plain_helper() {
 	local root
 	root="$(cd "$TEST_TEMP_DIR" && pwd -P)/plain"
 	install_payload "$root" >/dev/null
-	printf '#!/bin/sh\necho Linux\n' >"${TEST_TEMP_DIR}/stubs/uname"
-	chmod +x "${TEST_TEMP_DIR}/stubs/uname"
+	stub_uname Linux
 	mkdir -p "$(dirname "$TIMER_LINK")"
 	ln -s "$TIMER_FILE" "$TIMER_LINK"
 

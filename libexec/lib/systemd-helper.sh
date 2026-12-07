@@ -27,9 +27,15 @@ service_exists() {
 # Activity and enablement are separate states. A timer can run without
 # being enabled, and stay enabled while stopped.
 
-# Check if the timer is running now
+# Check if the timer is running now, or on its way in or out. Pause and
+# remove must stop a timer in any of those states.
 timer_active() {
-	systemctl --user is-active "$TIMER_UNIT" &>/dev/null
+	[ "$(systemd_unit_state "$TIMER_UNIT")" = "running" ]
+}
+
+# Check if the timer has fully started: systemd's own "active".
+timer_started() {
+	systemctl --user is-active --quiet "$TIMER_UNIT"
 }
 
 # Check if the timer starts with the systemd user manager.
@@ -50,15 +56,11 @@ timer_unit_is_legacy() {
 # without a login session. Every probe would then read as "stopped", and a
 # command could report success while the timer keeps firing.
 require_user_manager() {
-	local rc=0
-	systemctl --user is-active "$TIMER_UNIT" &>/dev/null || rc=$?
+	if systemd_manager_answers "$TIMER_UNIT"; then
+		return 0
+	fi
 
-	# 0: active. 3: inactive. 4: no such unit. Any other code: no manager.
-	case "$rc" in
-	0 | 3 | 4) return 0 ;;
-	esac
-
-	print_error "Cannot reach the systemd user manager. Run this command from a login session of this user." >&2
+	print_error "The systemd user manager did not answer (no session bus, SYSTEMD_OFFLINE, or a chroot). Run this command from a login session of this user, with SYSTEMD_OFFLINE unset." >&2
 	return 1
 }
 
@@ -218,22 +220,69 @@ disable_timer() {
 	fi
 }
 
+# Report a failed apply with the state it left, read from systemd.
+apply_failed() {
+	# systemd's own word for the enablement, or "unknown" when it gives none.
+	local autostart
+	autostart=$(systemctl --user is-enabled "$TIMER_UNIT" 2>/dev/null || true)
+
+	print_error "$1 The new schedule is written. Timer state now: $(systemd_unit_state "$TIMER_UNIT"). Autostart: ${autostart:-unknown}. Run the same command again."
+}
+
 # Apply rewritten unit files: the timer ends up enabled and running on the new
 # schedule, as `schedule apply` leaves it on macOS.
 reload_timer() {
 	# Stop first. A running timer re-armed by daemon-reload can fire a slot of
 	# the new schedule that has already passed today.
-	if timer_active; then
-		systemctl --user stop "$TIMER_UNIT"
-	fi
+	case "$(systemd_unit_state "$TIMER_UNIT")" in
+	running)
+		if ! systemctl --user stop "$TIMER_UNIT"; then
+			apply_failed "Could not stop the timer."
+			return 1
+		fi
+		;;
+	unknown)
+		# Old systemd answers "unknown" for a unit it has not loaded yet,
+		# and rejects a stop of it. Try, but do not fail a first apply.
+		# The cost: a bus that drops for exactly this probe and this stop
+		# lets the reload re-arm a live timer, which can fire one slot early.
+		systemctl --user stop "$TIMER_UNIT" 2>/dev/null || true
+		;;
+	esac
 
-	systemctl --user daemon-reload
+	if ! systemctl --user daemon-reload; then
+		apply_failed "systemd did not reload the unit files."
+		return 1
+	fi
 	print_status "Systemd user daemon reloaded"
 
 	# Enable as well as start: a unit from ccblocks 1.1.5 or older could not be
 	# enabled, so an upgraded timer would otherwise stop at the next reboot.
-	systemctl --user enable "$TIMER_UNIT"
-	systemctl --user start "$TIMER_UNIT"
+	# A failed enable must not keep the timer from starting.
+	systemctl --user enable "$TIMER_UNIT" || true
+
+	if ! systemctl --user start "$TIMER_UNIT"; then
+		apply_failed "systemctl could not start the timer."
+		return 1
+	fi
+	if ! timer_started; then
+		apply_failed "The timer is not active after the start."
+		return 1
+	fi
+
+	# `enable` exits 0 on a unit it cannot enable, so ask for the state.
+	case "$(systemctl --user is-enabled "$TIMER_UNIT" 2>/dev/null || true)" in
+	enabled) ;;
+	"")
+		apply_failed "The timer runs, but systemd did not say whether it starts at boot."
+		return 1
+		;;
+	*)
+		apply_failed "The timer runs, but it will not start again after a reboot."
+		return 1
+		;;
+	esac
+
 	print_status "Timer enabled and started with the new schedule"
 }
 
@@ -353,6 +402,8 @@ main() {
 
 	case "$command" in
 	create)
+		# Refuse before writing: a unit nobody can load is a half-applied schedule.
+		require_user_manager || return 1
 		local schedule="${2:-247}"
 		create_service "$schedule"
 		;;
@@ -362,6 +413,7 @@ main() {
 			print_error "Custom hours required"
 			return 1
 		fi
+		require_user_manager || return 1
 		create_service_custom "$hours"
 		;;
 	enable)

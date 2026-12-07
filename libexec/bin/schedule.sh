@@ -16,6 +16,31 @@ source "$SCRIPT_DIR/../lib/common.sh"
 detect_os || exit 1
 init_os_vars "$SCRIPT_DIR/.." || exit 1
 
+# Activate the schedule the helper has just written, and save it.
+# Arguments: those of write_schedule_config.
+#
+# The saved schedule always matches the written one, also when activation
+# fails: the helper has then said which state it left, and `ccblocks status`
+# must not show the old schedule next to new unit files.
+activate_schedule() {
+	local activated=true
+
+	if ! "$HELPER" reload; then
+		activated=false
+	fi
+
+	if ! write_schedule_config "$@"; then
+		if [ "$activated" = true ]; then
+			print_error "The new schedule is active, but it could not be saved to $CONFIG_FILE. 'ccblocks status' may show the old one."
+		else
+			print_error "The schedule could not be saved to $CONFIG_FILE."
+		fi
+		return 1
+	fi
+
+	[ "$activated" = true ]
+}
+
 # Show available schedules
 list_schedules() {
 	echo "Available Schedules"
@@ -94,10 +119,7 @@ apply_schedule() {
 
 		# Apply validated custom schedule
 		"$HELPER" create_custom "$hours"
-		"$HELPER" reload
-
-		# Persist schedule configuration
-		write_schedule_config "custom" "" "$hours"
+		activate_schedule "custom" "" "$hours" || return 1
 
 		print_status "Applied custom schedule with triggers at: $hours"
 	else
@@ -105,10 +127,7 @@ apply_schedule() {
 		case "$schedule" in
 		247 | work | night)
 			"$HELPER" create "$schedule"
-			"$HELPER" reload
-
-			# Persist schedule configuration
-			write_schedule_config "preset" "$schedule" ""
+			activate_schedule "preset" "$schedule" "" || return 1
 
 			print_status "Applied '$schedule' schedule"
 			;;
