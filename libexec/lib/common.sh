@@ -245,6 +245,77 @@ get_helper_script() {
 	fi
 }
 
+# Print the state of a launchd job in this user's GUI domain: running, stopped
+# or unknown. `launchctl list` reads the caller's own domain, so it misses the
+# job from another login context; `print` names the GUI domain.
+launchagent_state() {
+	local rc=0
+	launchctl print "gui/$(id -u)/$1" &>/dev/null || rc=$?
+
+	# 0: found. 113: no such job. 112: no GUI domain, so no job in it.
+	# Any other code is a failed probe, not an absent job.
+	case "$rc" in
+	0) echo running ;;
+	112 | 113) echo stopped ;;
+	*) echo unknown ;;
+	esac
+}
+
+# Wait until launchd has let go of the job. `bootout` can return while the
+# job still drains, and a bootstrap of the same label fails until it is gone.
+# CCBLOCKS_UNLOAD_WAIT: the longest wait in seconds (default 10).
+wait_for_launchagent_gone() {
+	local seconds="${CCBLOCKS_UNLOAD_WAIT:-10}"
+	case "$seconds" in
+	"" | *[!0-9]*) seconds=10 ;;
+	esac
+	local tries=$((10#$seconds * 5))
+	local state
+
+	while true; do
+		state=$(launchagent_state "$1")
+		case "$state" in
+		stopped) return 0 ;;
+		# A probe that fails tells nothing, however long the wait.
+		unknown) return 1 ;;
+		esac
+
+		[ "$tries" -gt 0 ] || return 1
+		tries=$((tries - 1))
+		sleep 0.2
+	done
+}
+
+# True when the systemd user manager answers. Without a bus, and under
+# SYSTEMD_OFFLINE or in a chroot (where systemctl exits 0 without asking),
+# `is-active` prints nothing.
+systemd_manager_answers() {
+	[ -n "$(systemctl --user is-active "$1" 2>/dev/null || true)" ]
+}
+
+# Print the state of a systemd user unit: running, stopped or unknown.
+# The printed state decides, not the exit code: old systemd prints "unknown"
+# with the same code as "inactive" when a query fails.
+systemd_unit_state() {
+	local out
+	out=$(systemctl --user is-active "$1" 2>/dev/null || true)
+
+	case "$out" in
+	active | activating | reloading | refreshing | deactivating) echo running ;;
+	inactive | failed) echo stopped ;;
+	*) echo unknown ;;
+	esac
+}
+
+# Print the state of the ccblocks scheduler: running, stopped or unknown.
+scheduler_state() {
+	if [[ "$OS_TYPE" == "Darwin" ]]; then
+		launchagent_state "ccblocks"
+	else
+		systemd_unit_state "ccblocks@default.timer"
+	fi
+}
+
 # Initialize OS-specific variables (sets HELPER, CONFIG_PATH, etc.)
 # Usage: init_os_vars "$SCRIPT_DIR"
 init_os_vars() {
@@ -457,3 +528,4 @@ calculate_coverage() {
 export -f print_status print_error print_warning print_header show_logo run_with_timeout log_to_system command_exists
 export -f json_string_value json_bool_value require_subscription_auth run_claude_subscription_trigger
 export -f read_schedule_config write_schedule_config validate_custom_hours calculate_coverage
+export -f launchagent_state wait_for_launchagent_gone systemd_manager_answers systemd_unit_state scheduler_state

@@ -28,13 +28,11 @@ show_removal_plan() {
 	if [ -f "$CONFIG_PATH" ]; then
 		echo "✅ $SCHEDULER_NAME:"
 		echo "   Location: $CONFIG_PATH"
-		if [[ "$OS_TYPE" == "Darwin" ]] && launchctl list | grep "ccblocks" >/dev/null; then
-			echo "   Status: Currently loaded (will be unloaded)"
-		elif [[ "$OS_TYPE" == "Linux" ]] && systemctl --user is-active ccblocks@default.timer &>/dev/null; then
-			echo "   Status: Currently active (will be disabled)"
-		else
-			echo "   Status: Not active"
-		fi
+		case "$(scheduler_state)" in
+		running) echo "   Status: Currently active (will be stopped)" ;;
+		stopped) echo "   Status: Not active" ;;
+		*) echo "   Status: Unknown (the scheduler did not answer)" ;;
+		esac
 		echo ""
 	else
 		echo "❌ $SCHEDULER_NAME: Not found"
@@ -81,13 +79,14 @@ remove_scheduler() {
 		fallback_cleanup
 	fi
 
-	# Verify removal and do final cleanup if needed
-	if [ -f "$CONFIG_PATH" ]; then
+	# Verify removal and do final cleanup if needed. The helper does not
+	# know every file an older version left.
+	if [ -n "$(scheduler_files)" ]; then
 		print_warning "Scheduler files still present, performing final cleanup..."
 		fallback_cleanup
 	fi
 
-	print_status "$SCHEDULER_NAME removed successfully"
+	print_status "$SCHEDULER_NAME files removed"
 }
 
 # Fallback cleanup - directly remove scheduler files if helper fails
@@ -99,14 +98,17 @@ fallback_cleanup() {
 		# Unload a loaded job even when its plist is already gone.
 		local uid
 		uid=$(id -u)
-		if launchctl list | grep -w "ccblocks" >/dev/null; then
+		if [ "$(launchagent_state "ccblocks")" != "stopped" ]; then
 			launchctl bootout "gui/$uid/ccblocks" 2>/dev/null || true
+			# bootout can return while the job still drains.
+			wait_for_launchagent_gone "ccblocks" || true
 		fi
 
 		if [ -f "$plist_path" ]; then
 			# Remove plist file (ignore permission errors on hardened systems)
-			rm -f "$plist_path" 2>/dev/null || true
-			print_status "Removed LaunchAgent plist: $plist_path"
+			if rm -f "$plist_path" 2>/dev/null; then
+				print_status "Removed LaunchAgent plist: $plist_path"
+			fi
 		fi
 
 	elif [[ "$OS_TYPE" == "Linux" ]]; then
@@ -129,26 +131,136 @@ fallback_cleanup() {
 		local service_wants="$HOME/.config/systemd/user/default.target.wants/ccblocks@default.service"
 
 		if [ -L "$timer_wants" ] || [ -f "$timer_wants" ]; then
-			rm -f "$timer_wants"
-			print_status "Removed timer symlink from timers.target.wants/"
+			if rm -f "$timer_wants"; then
+				print_status "Removed timer symlink from timers.target.wants/"
+			fi
 		fi
 
 		if [ -L "$service_wants" ] || [ -f "$service_wants" ]; then
-			rm -f "$service_wants"
-			print_status "Removed service symlink from default.target.wants/"
+			if rm -f "$service_wants"; then
+				print_status "Removed service symlink from default.target.wants/"
+			fi
 		fi
 
 		# Remove service and timer files
 		if [ -f "$service_file" ] || [ -f "$timer_file" ]; then
-			rm -f "$service_file" "$timer_file"
-			print_status "Removed systemd service and timer files"
+			if rm -f "$service_file" "$timer_file"; then
+				print_status "Removed systemd service and timer files"
+			fi
 		fi
 
-		# Without the user manager the files are gone but a loaded timer is not.
-		if ! systemctl --user daemon-reload 2>/dev/null; then
-			print_warning "Could not reach the systemd user manager. The files are removed, but a timer that is still loaded keeps firing until that manager restarts (a reboot does it)."
-		fi
+		# The caller reports the final state: this can fail without a manager.
+		systemctl --user daemon-reload 2>/dev/null || true
 	fi
+}
+
+# Print every scheduler file that exists, one per line.
+scheduler_files() {
+	local file
+	local files=("$HOME/Library/LaunchAgents/ccblocks.plist")
+
+	if [[ "$OS_TYPE" == "Linux" ]]; then
+		files=(
+			"$HOME/.config/systemd/user/ccblocks@.service"
+			"$HOME/.config/systemd/user/ccblocks@.timer"
+			"$HOME/.config/systemd/user/timers.target.wants/ccblocks@default.timer"
+			"$HOME/.config/systemd/user/default.target.wants/ccblocks@default.service"
+		)
+	fi
+
+	for file in "${files[@]}"; do
+		if [ -e "$file" ] || [ -L "$file" ]; then
+			echo "$file"
+		fi
+	done
+}
+
+# An earlier uninstall that could not confirm the scheduler stopped leaves
+# this marker. Its files are gone by then, so the next run needs another sign
+# that a job may still be loaded.
+pending_marker() {
+	echo "$(dirname "$CCBLOCKS_CONFIG")/.ccblocks-uninstall-pending"
+}
+
+# Write the marker, best effort. Keep one that is already a plain file.
+# Otherwise remove what sits at its path and create it with noclobber, so a
+# symlink planted there is never written through.
+write_pending_marker() {
+	local marker
+	marker=$(pending_marker)
+
+	# Keep a marker that is already a plain file: removing it first would
+	# lose it if the new one could not be created.
+	if [ -f "$marker" ] && [ ! -L "$marker" ]; then
+		return 0
+	fi
+
+	mkdir -p "$(dirname "$marker")" 2>/dev/null || true
+	rm -f "$marker" 2>/dev/null || true
+	(set -o noclobber && : >"$marker") 2>/dev/null || true
+}
+
+# Decide how the uninstall ended: stopped, leftover, running or unknown.
+# Arguments: the scheduler's state after cleanup, the files still on disk, and
+# whether there was anything to remove: a scheduler file before cleanup, or
+# the marker of an unfinished uninstall.
+uninstall_outcome() {
+	local state="$1" leftover="$2" had_scheduler="$3"
+
+	if [ -n "$leftover" ]; then
+		echo leftover
+	elif [ "$state" = "unknown" ] && [ "$had_scheduler" = false ]; then
+		# Nothing was installed, so there was nothing to stop. Failing here
+		# would block `brew uninstall` on a machine that never ran setup.
+		echo stopped
+	else
+		echo "$state"
+	fi
+}
+
+# Say in one line how the uninstall ended.
+describe_outcome() {
+	case "$1" in
+	stopped) echo "$SCHEDULER_NAME stopped and removed" ;;
+	leftover) echo "$SCHEDULER_NAME files could NOT be removed" ;;
+	running) echo "$SCHEDULER_NAME files removed, but the job is STILL RUNNING" ;;
+	*) echo "$SCHEDULER_NAME files removed, but its state is UNKNOWN: the scheduler did not answer" ;;
+	esac
+}
+
+# Tell the user how to finish an uninstall that did not complete.
+show_unfinished_steps() {
+	local outcome="$1" leftover="$2"
+
+	case "$outcome" in
+	leftover)
+		echo "   These files are still there and can start the job again:"
+		local file
+		while IFS= read -r file; do
+			echo "     $file"
+		done <<<"$leftover"
+		echo "   Remove them, then run 'ccblocks uninstall' again."
+		;;
+	running)
+		if [[ "$OS_TYPE" == "Darwin" ]]; then
+			echo "   The job keeps firing until you unload it:"
+			echo "     launchctl bootout gui/$(id -u)/ccblocks"
+		else
+			echo "   The timer keeps firing until you stop it:"
+			echo "     systemctl --user stop ccblocks@default.timer"
+		fi
+		;;
+	*)
+		if [[ "$OS_TYPE" == "Darwin" ]]; then
+			echo "   Check the job with:"
+			echo "     launchctl print gui/$(id -u)/ccblocks"
+		else
+			echo "   A timer that was running keeps firing until the systemd user manager restarts."
+			echo "   Run 'ccblocks uninstall' again from a login session of this user,"
+			echo "   with SYSTEMD_OFFLINE unset."
+		fi
+		;;
+	esac
 }
 
 # Show config directory contents
@@ -255,12 +367,13 @@ remove_config() {
 
 # Create uninstallation log
 create_uninstall_log() {
+	local outcome="$1"
 	# Use temp directory for log to avoid polluting source tree during tests
 	local log_file
-	if [ -n "${CCBLOCKS_CONFIG:-}" ] && [ -d "$(dirname "$CCBLOCKS_CONFIG")" ]; then
+	if [ -n "${CCBLOCKS_CONFIG:-}" ] && [ -d "$(dirname "$CCBLOCKS_CONFIG")" ] && [ -w "$(dirname "$CCBLOCKS_CONFIG")" ]; then
 		log_file="$(dirname "$CCBLOCKS_CONFIG")/ccblocks-uninstall.log"
 	else
-		log_file="$(mktemp "${TMPDIR:-/tmp}/ccblocks-uninstall.XXXXXX.log")"
+		log_file="$(mktemp "${TMPDIR:-/tmp}/ccblocks-uninstall.log.XXXXXX")"
 	fi
 
 	local config_status="Preserved"
@@ -278,8 +391,7 @@ User: $(whoami)
 System: $(uname -a)
 
 Actions Performed:
-- Removed $SCHEDULER_NAME: $CONFIG_PATH
-- Disabled/unloaded $SCHEDULER_NAME
+- Scheduler: $(describe_outcome "$outcome")
 - Configuration directory: $config_status
 - Created this log file
 
@@ -297,7 +409,7 @@ To reinstall ccblocks:
   cd "$SCRIPT_DIR"
   ./setup.sh
 
-Uninstallation completed successfully.
+$([ "$outcome" = "stopped" ] && echo "Uninstallation completed successfully." || echo "Uninstallation did NOT complete: the scheduler was not confirmed removed.")
 EOF
 
 	print_status "Created uninstall log: $log_file"
@@ -305,6 +417,7 @@ EOF
 
 # Show final status
 show_completion() {
+	local outcome="$1" leftover="$2"
 	local config_status_icon="📂"
 	local config_status_text="preserved"
 
@@ -314,14 +427,24 @@ show_completion() {
 	fi
 
 	echo ""
-	print_header "[UNINSTALL] Uninstallation Complete! ✅"
-	echo ""
-
-	print_status "ccblocks $SCHEDULER_NAME has been successfully removed"
+	if [ "$outcome" = "stopped" ]; then
+		print_header "[UNINSTALL] Uninstallation Complete! ✅"
+		echo ""
+		print_status "ccblocks $SCHEDULER_NAME has been successfully removed"
+	else
+		print_header "[UNINSTALL] Uninstallation Incomplete ⚠️"
+		echo ""
+		print_error "$(describe_outcome "$outcome")"
+		show_unfinished_steps "$outcome" "$leftover"
+	fi
 	echo ""
 
 	echo "📋 Summary:"
-	echo "   ✅ $SCHEDULER_NAME disabled and removed"
+	if [ "$outcome" = "stopped" ]; then
+		echo "   ✅ $(describe_outcome "$outcome")"
+	else
+		echo "   ❌ $(describe_outcome "$outcome")"
+	fi
 	echo "   $config_status_icon Configuration $config_status_text"
 	echo "   ✅ Created uninstall log"
 	echo "   📂 Project directory preserved at: $SCRIPT_DIR"
@@ -329,7 +452,7 @@ show_completion() {
 
 	echo "🔄 To verify removal:"
 	if [[ "$OS_TYPE" == "Darwin" ]]; then
-		echo "   launchctl list | grep ccblocks    # Should return nothing"
+		echo "   launchctl print gui/$(id -u)/ccblocks    # Should say it could not find the service"
 		echo "   ls ~/Library/LaunchAgents/ccblocks.plist  # Should not exist"
 	else
 		echo "   systemctl --user list-timers | grep ccblocks  # Should return nothing"
@@ -407,7 +530,9 @@ main() {
 
 		if [[ "$confirm" =~ ^[Nn]$ ]]; then
 			print_status "Uninstallation cancelled"
-			exit 0
+			# Non-zero: `ccblocks uninstall && brew uninstall ccblocks` must
+			# not remove the package after a cancel.
+			exit 1
 		fi
 	fi
 
@@ -415,6 +540,13 @@ main() {
 	print_header "[UNINSTALL] Starting Uninstallation..."
 
 	# Perform removal
+	local had_scheduler=false
+	if [ -n "$(scheduler_files)" ] || [ -f "$(pending_marker)" ]; then
+		had_scheduler=true
+		# Before the files go: an uninstall that stops halfway must not look
+		# like a machine that never ran setup.
+		write_pending_marker
+	fi
 	remove_scheduler
 
 	# Handle config removal (with force flag support)
@@ -428,8 +560,30 @@ main() {
 		prompt_config_removal
 	fi
 
-	create_uninstall_log
-	show_completion
+	# One check after all cleanup decides what the log, the summary and the
+	# exit code say.
+	local state leftover outcome
+	state=$(scheduler_state)
+	leftover=$(scheduler_files)
+	outcome=$(uninstall_outcome "$state" "$leftover" "$had_scheduler")
+
+	# A marker that cannot be removed must not fail a finished uninstall.
+	# An unfinished one writes it here too: a job can be loaded with no file
+	# left on disk, and then nothing wrote it before cleanup.
+	if [ "$outcome" = "stopped" ]; then
+		rm -f "$(pending_marker)" 2>/dev/null || true
+	else
+		write_pending_marker
+	fi
+
+	if [ "$state" = "unknown" ] && [ "$outcome" = "stopped" ]; then
+		print_warning "The scheduler did not answer, and no ccblocks scheduler files were found: nothing to stop."
+	fi
+
+	create_uninstall_log "$outcome"
+	show_completion "$outcome" "$leftover"
+
+	[ "$outcome" = "stopped" ]
 }
 
 # Run main function

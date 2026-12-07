@@ -320,7 +320,8 @@ Before submitting a pull request, ensure:
 
 ### macOS Development
 
-- Test with LaunchAgent: `launchctl list | grep ccblocks`
+- Test with LaunchAgent: `launchctl print "gui/$(id -u)/ccblocks"`
+- `CCBLOCKS_UNLOAD_WAIT` sets how many seconds an unload waits for launchd to let go of the job (default 10). The test fixtures default it to 0.
 - View logs: `log show --last 1d --info --predicate 'eventMessage CONTAINS[c] "ccblocks"'`
 - LaunchAgent plist: `~/Library/LaunchAgents/ccblocks.plist`
 

@@ -289,3 +289,207 @@ skip_if_not_linux() {
         skip "Linux only test"
     fi
 }
+
+# Keep a test away from the real scheduler: a temporary HOME, and stateful
+# systemctl and launchctl stubs first on PATH. Call after setup_test_dir.
+#
+# The systemctl stub models one user timer whose activity and enablement are
+# separate states:
+#   active   - the file $STUB_STATE_DIR/active exists
+#   enabled  - the timers.target.wants link exists
+#   static   - the timer file has no [Install] section (units from 1.1.5 and older)
+#   disabled - the timer file has [Install] but no link
+# Exit codes and output follow systemctl: is-active prints the state and gives
+# 3 for inactive and 4 for a missing unit.
+#   STUB_BUS_DOWN=1     every call fails, as without a reachable user manager
+#   STUB_OFFLINE=1      manager verbs do nothing and exit 0 (SYSTEMD_OFFLINE)
+#   STUB_FAIL_VERB=x    the verb x prints nothing and exits 1
+#   STUB_ACTIVE_STATE=x a started timer reports x (for example deactivating)
+#   STUB_UNLOADED_IS_UNKNOWN=1  until the first daemon-reload the unit is
+#                       "unknown" and cannot be stopped (old systemd)
+#
+# The launchctl stub models one job in this user's GUI domain: loaded when
+# $STUB_STATE_DIR/loaded exists. It answers only for gui/<uid> and
+# gui/<uid>/ccblocks. `print` exits 113 for a job that is not loaded and 112
+# for a missing domain, as launchctl does.
+#   STUB_BOOTOUT_FAILS=1    bootout fails and the job stays loaded
+#   STUB_BOOTOUT_LIES=1     bootout exits 0 and the job stays loaded
+#   STUB_BOOTOUT_SLOW=n     bootout returns at once; the job is gone after n probes
+#   STUB_BOOTSTRAP_FAILS=1  bootstrap fails and nothing is loaded
+#   STUB_NO_GUI_DOMAIN=1    there is no GUI login session
+#   STUB_PRINT_DENIED=1     print fails without saying whether the job exists
+# CCBLOCKS_UNLOAD_WAIT=0 keeps a failed unload from waiting ten seconds.
+install_scheduler_stubs() {
+	export HOME="${TEST_TEMP_DIR}/home"
+	export STUB_STATE_DIR="${TEST_TEMP_DIR}/scheduler-state"
+	mkdir -p "$HOME" "$STUB_STATE_DIR" "${TEST_TEMP_DIR}/stubs"
+
+	cat >"${TEST_TEMP_DIR}/stubs/systemctl" <<'STUB'
+#!/bin/sh
+timer_file="$HOME/.config/systemd/user/ccblocks@.timer"
+link="$HOME/.config/systemd/user/timers.target.wants/ccblocks@default.timer"
+echo "$*" >>"$STUB_STATE_DIR/log"
+if [ -n "$STUB_BUS_DOWN" ]; then
+	echo "Failed to connect to bus: No medium found" >&2
+	exit 1
+fi
+[ "$1" = "--user" ] && shift
+cmd="$1"
+unit="$2"
+# SYSTEMD_OFFLINE or a chroot: verbs that need the manager do nothing, exit 0.
+if [ -n "$STUB_OFFLINE" ]; then
+	case "$cmd" in
+	is-active | start | stop | restart | daemon-reload) exit 0 ;;
+	esac
+fi
+[ -n "$STUB_FAIL_VERB" ] && [ "$cmd" = "$STUB_FAIL_VERB" ] && exit 1
+install_state() {
+	if [ ! -f "$timer_file" ]; then
+		echo not-found
+	elif [ -L "$link" ]; then
+		echo enabled
+	elif grep -q '^\[Install\]' "$timer_file"; then
+		echo disabled
+	else
+		echo static
+	fi
+}
+case "$cmd" in
+is-active)
+	# Old systemd: a unit written since the last daemon-reload is "unknown".
+	if [ -n "$STUB_UNLOADED_IS_UNKNOWN" ] && [ ! -f "$STUB_STATE_DIR/reloaded" ]; then
+		echo unknown
+		exit 3
+	fi
+	if [ -f "$STUB_STATE_DIR/active" ]; then
+		echo "${STUB_ACTIVE_STATE:-active}"
+		[ "${STUB_ACTIVE_STATE:-active}" = active ] && exit 0
+		exit 3
+	elif [ -f "$timer_file" ]; then
+		echo inactive
+		exit 3
+	fi
+	# A missing unit: "inactive" with 4 (253 and newer) or 3 (older), and
+	# "unknown" with 3 on very old systemd.
+	echo "${STUB_MISSING_UNIT_STATE:-inactive}"
+	exit "${STUB_MISSING_UNIT_RC:-4}"
+	;;
+is-enabled)
+	state=$(install_state)
+	echo "$state"
+	case "$state" in
+	enabled | static) exit 0 ;;
+	not-found) exit 4 ;;
+	esac
+	exit 1
+	;;
+enable)
+	if grep -q '^\[Install\]' "$timer_file" 2>/dev/null; then
+		mkdir -p "$(dirname "$link")"
+		ln -sf "$timer_file" "$link"
+	fi
+	;;
+disable) [ -f "$timer_file" ] && rm -f "$link" ;;
+start | restart)
+	if [ "$unit" = "ccblocks@default.timer" ]; then
+		[ -f "$timer_file" ] || exit 5
+		: >"$STUB_STATE_DIR/active"
+	fi
+	;;
+stop)
+	# systemd rejects a stop of a unit it has not loaded.
+	[ -n "$STUB_UNLOADED_IS_UNKNOWN" ] && [ ! -f "$STUB_STATE_DIR/reloaded" ] && exit 5
+	[ "$unit" = "ccblocks@default.timer" ] && rm -f "$STUB_STATE_DIR/active"
+	;;
+cat) cat "$timer_file" ;;
+daemon-reload) : >"$STUB_STATE_DIR/reloaded" ;;
+list-timers) echo "Mon 2026-01-05 06:00:00 UTC 3h left - - ccblocks@default.timer ccblocks@default.service" ;;
+esac
+exit 0
+STUB
+
+	cat >"${TEST_TEMP_DIR}/stubs/launchctl" <<'STUB'
+#!/bin/sh
+echo "$*" >>"$STUB_STATE_DIR/launchctl.log"
+loaded="$STUB_STATE_DIR/loaded"
+draining="$STUB_STATE_DIR/draining"
+domain="gui/$(id -u)"
+job="$domain/ccblocks"
+
+# One probe of a draining job brings it closer to gone.
+job_present() {
+	[ -f "$loaded" ] || return 1
+	[ -f "$draining" ] || return 0
+	left=$(cat "$draining")
+	if [ "$left" -le 0 ]; then
+		rm -f "$loaded" "$draining"
+		return 1
+	fi
+	echo $((left - 1)) >"$draining"
+}
+
+case "$1" in
+print)
+	[ -n "$STUB_PRINT_DENIED" ] && exit 1
+	[ -n "$STUB_NO_GUI_DOMAIN" ] && exit 112
+	case "$2" in
+	"$domain") exit 0 ;;
+	"$job")
+		if job_present; then
+			echo "$2 = {"
+			exit 0
+		fi
+		;;
+	esac
+	echo "Could not find service in domain for user gui" >&2
+	exit 113
+	;;
+bootout)
+	[ "$2" = "$job" ] || exit 3
+	if [ -n "$STUB_BOOTOUT_FAILS" ]; then
+		echo "Boot-out failed: 5: Input/output error" >&2
+		exit 5
+	fi
+	[ -f "$loaded" ] || exit 3
+	# The exit code and the job's fate do not have to agree.
+	[ -n "$STUB_BOOTOUT_LIES" ] && exit 0
+	if [ -n "$STUB_BOOTOUT_SLOW" ]; then
+		echo "$STUB_BOOTOUT_SLOW" >"$draining"
+		exit 36
+	fi
+	rm -f "$loaded"
+	;;
+bootstrap)
+	if [ "$2" != "$domain" ] || [ -n "$STUB_NO_GUI_DOMAIN" ] || [ -n "$STUB_BOOTSTRAP_FAILS" ] || [ -f "$loaded" ]; then
+		echo "Bootstrap failed: 5: Input/output error" >&2
+		exit 5
+	fi
+	: >"$loaded"
+	;;
+esac
+exit 0
+STUB
+
+	chmod +x "${TEST_TEMP_DIR}/stubs/systemctl" "${TEST_TEMP_DIR}/stubs/launchctl"
+	export PATH="${TEST_TEMP_DIR}/stubs:$PATH"
+	export LAUNCHCTL_LOG="${STUB_STATE_DIR}/launchctl.log"
+	export CCBLOCKS_UNLOAD_WAIT=0
+
+	# Fail loudly if a real scheduler tool would still be reached.
+	[ "$(command -v systemctl)" = "${TEST_TEMP_DIR}/stubs/systemctl" ] || return 1
+	[ "$(command -v launchctl)" = "${TEST_TEMP_DIR}/stubs/launchctl" ] || return 1
+}
+
+# Make the scripts under test believe they run on <os>: Linux or Darwin.
+stub_uname() {
+	printf '#!/bin/sh\necho %s\n' "$1" >"${TEST_TEMP_DIR}/stubs/uname"
+	chmod +x "${TEST_TEMP_DIR}/stubs/uname"
+}
+
+# Install the runtime payload under <root>/libexec and print the helper path.
+install_payload() {
+	local root="$1"
+	mkdir -p "$root"
+	cp -R "${PROJECT_ROOT}/libexec" "$root/libexec"
+	printf '%s/systemd-helper.sh\n' "$(cd "$root/libexec/lib" && pwd -P)"
+}
