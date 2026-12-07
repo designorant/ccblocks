@@ -150,18 +150,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # Homebrew 6 refuses to evaluate formulae from untrusted third-party
-      # taps. Trust persists in ~/.homebrew/trust.json for the rest of the
-      # job, so the bump action's internal brew calls inherit it.
-      - name: Trust the Homebrew tap
-        if: needs.validate.outputs.tap_behind == 'true'
-        run: |
-          brew tap designorant/tap
-          brew trust designorant/tap 2>/dev/null || true
-
+      # The action puts Homebrew on PATH, then taps and trusts the tap (v8+).
+      # This job runs no brew command of its own: ubuntu-latest ships
+      # Homebrew outside PATH, so a bare `brew` exits 127.
       - name: Publish to Homebrew tap
         if: needs.validate.outputs.tap_behind == 'true'
-        uses: dawidd6/action-homebrew-bump-formula@1446dca236b0440c6f02723a3f14f13be2c04ab0 # v7
+        uses: dawidd6/action-homebrew-bump-formula@346ef10bbd55df1c9c70fbaa6b016d26876eefb1 # v11
         with:
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           formula: ccblocks
@@ -177,10 +171,12 @@ jobs:
           # Wait for PR to be created
           sleep 5
 
-          # Find and merge the bump PR
+          # Find and merge the bump PR. --head matches a fork's branch of the
+          # same name, so only accept a PR the token's own account opened.
           PR_NUMBER=$(gh pr list \
             --repo designorant/homebrew-tap \
             --head "bump-ccblocks-${VERSION}" \
+            --author "@me" \
             --json number \
             --jq '.[0].number // empty')
 

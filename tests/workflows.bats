@@ -68,14 +68,25 @@ teardown() {
 	assert_success
 }
 
-@test "publish workflow trusts the tap before bumping the formula" {
-	# Homebrew 6 refuses untrusted taps; the bump must be preceded by a trust step.
-	run grep -Eq '^[[:space:]]+brew trust designorant/tap' "$PUBLISH_WORKFLOW"
+@test "publish workflow runs no brew command of its own" {
+	# ubuntu-latest ships Homebrew outside PATH; a bare `brew` exits 127.
+	run grep -nE '^[[:space:]]+brew[[:space:]]' "$PUBLISH_WORKFLOW"
+	assert_failure
+}
+
+@test "publish workflow pins a bump action that trusts the tap itself" {
+	# Homebrew 6+ refuses untrusted taps; the action runs `brew trust` from v8.
+	run grep -oE 'dawidd6/action-homebrew-bump-formula@[0-9a-f]{40} # v[0-9]+' "$PUBLISH_WORKFLOW"
 	assert_success
 
-	trust_line=$(grep -nF 'brew trust designorant/tap' "$PUBLISH_WORKFLOW" | head -1 | cut -d: -f1)
-	bump_line=$(grep -nF 'dawidd6/action-homebrew-bump-formula' "$PUBLISH_WORKFLOW" | head -1 | cut -d: -f1)
-	[ "$trust_line" -lt "$bump_line" ]
+	major="${output##*# v}"
+	[ "$major" -ge 8 ]
+}
+
+@test "publish workflow only auto-merges a bump PR its own account opened" {
+	run grep -A4 -F -- '--head "bump-ccblocks-${VERSION}"' "$PUBLISH_WORKFLOW"
+	assert_success
+	assert_output --partial '--author "@me"'
 }
 
 @test "publish workflow does not use the deprecated tap-trust bypass" {
