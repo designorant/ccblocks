@@ -239,15 +239,17 @@ ccblocks requires Claude CLI to be installed and authenticated.
 
 ## Uninstallation
 
-Homebrew automatically removes schedulers when uninstalling:
+Homebrew does not remove the scheduled jobs. Remove them first:
 
 ```bash
-# Uninstall package (automatically cleans up schedulers)
-brew uninstall ccblocks
+# Remove the LaunchAgent or systemd timer
+ccblocks uninstall
 
-# Optional: Remove user configuration
-rm -rf ~/.config/ccblocks
+# Uninstall the package
+brew uninstall ccblocks
 ```
+
+`ccblocks uninstall` asks whether to delete `~/.config/ccblocks`. Answer `n` to keep your configuration.
 
 ## Getting Help
 
