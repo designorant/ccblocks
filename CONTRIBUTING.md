@@ -265,8 +265,8 @@ print_warning "Warning message"
 
    **Automated CI Checks:**
    - All pull requests automatically run tests on both Ubuntu and macOS
-   - Shellcheck linting must pass
-   - All 111 tests must pass before merge
+   - Shellcheck linting and the shfmt format check must pass
+   - All tests must pass before merge
    - You can view results in the "Actions" tab of your PR
 
 ## Release Process
@@ -301,7 +301,9 @@ Releases are **automated via GitHub Actions** when the VERSION file is updated o
    - ✅ Creates git tag (e.g., `v1.0.1`)
    - ✅ Generates changelog from commit messages
    - ✅ Creates GitHub Release with notes
-   - ✅ Updates Homebrew tap automatically
+   - ✅ Opens a bump pull request on the Homebrew tap, waits for the tap's CI, then merges it
+
+   Publish runs after every successful Test run on `master`. It creates the tag when it is missing and bumps the tap when the tap is behind `VERSION`, so a failed bump heals on the next push.
 
 **Note for maintainers:** The workflow requires a `HOMEBREW_TAP_TOKEN` secret (fine-grained GitHub PAT with write access to `designorant/homebrew-tap`) to be configured in the repository settings.
 

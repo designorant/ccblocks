@@ -190,14 +190,33 @@ jobs:
             sleep 5
           done
 
-          if [ -n "$PR_NUMBER" ]; then
-            gh pr merge "$PR_NUMBER" \
-              --repo designorant/homebrew-tap \
-              --squash \
-              --subject "chore: bump ccblocks to ${VERSION}" \
-              --body ""
-            echo "✓ Merged PR #$PR_NUMBER"
-          else
+          if [ -z "$PR_NUMBER" ]; then
             echo "⚠ No PR found for ${BRANCH} opened by ${ME}"
             exit 1
           fi
+
+          # Merge only after the tap's own CI has passed on the bump PR.
+          # `gh pr checks` exits 0 when all passed and 8 while any is pending;
+          # any other code means no check has started yet, or one failed.
+          CHECKS_SEEN=false
+          for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            rc=0
+            gh pr checks "$PR_NUMBER" --repo designorant/homebrew-tap >/dev/null 2>&1 || rc=$?
+            if [ "$rc" -eq 0 ] || [ "$rc" -eq 8 ]; then
+              CHECKS_SEEN=true
+              break
+            fi
+            sleep 10
+          done
+          if [ "$CHECKS_SEEN" != true ]; then
+            echo "⚠ Tap CI did not start, or failed, on PR #$PR_NUMBER"
+            exit 1
+          fi
+          gh pr checks "$PR_NUMBER" --repo designorant/homebrew-tap --watch --fail-fast
+
+          gh pr merge "$PR_NUMBER" \
+            --repo designorant/homebrew-tap \
+            --squash \
+            --subject "chore: bump ccblocks to ${VERSION}" \
+            --body ""
+          echo "✓ Merged PR #$PR_NUMBER"
