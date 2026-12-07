@@ -40,17 +40,22 @@ teardown() {
 	done <<<"$output"
 }
 
+# Workflow lines that are not comments.
+workflow_code() {
+	grep -vE '^[[:space:]]*#' "$1"
+}
+
 @test "test workflow uses the runner's Homebrew and downloads no installer" {
 	run grep -F 'Homebrew/install' "$TEST_WORKFLOW"
 	assert_failure
 
-	run grep -F '/home/linuxbrew/.linuxbrew/bin' "$TEST_WORKFLOW"
+	run grep -E '^[[:space:]]+run: echo "/home/linuxbrew/\.linuxbrew/bin" >> "\$GITHUB_PATH"$' "$TEST_WORKFLOW"
 	assert_success
 }
 
 @test "test workflow verifies the shfmt download" {
-	download_line=$(grep -nF 'mvdan/sh/releases/download' "$TEST_WORKFLOW" | cut -d: -f1)
-	verify_line=$(grep -nE '[0-9a-f]{64}  shfmt" \| sha256sum -c' "$TEST_WORKFLOW" | cut -d: -f1)
+	download_line=$(grep -nE '^[[:space:]]+curl .*mvdan/sh/releases/download' "$TEST_WORKFLOW" | cut -d: -f1)
+	verify_line=$(grep -nE '^[[:space:]]+echo "[0-9a-f]{64}  shfmt" \| sha256sum -c$' "$TEST_WORKFLOW" | cut -d: -f1)
 	[ -n "$download_line" ] && [ -n "$verify_line" ]
 	[ "$download_line" -lt "$verify_line" ]
 }
@@ -77,7 +82,7 @@ teardown() {
 
 @test "publish workflow runs no brew command of its own" {
 	# ubuntu-latest ships Homebrew outside PATH; a bare `brew` exits 127.
-	run grep -nE '^[[:space:]]+brew[[:space:]]' "$PUBLISH_WORKFLOW"
+	run bash -c "$(declare -f workflow_code); workflow_code '$PUBLISH_WORKFLOW' | grep -nE '(^|[^[:alnum:]_/.-])brew[[:space:]]+[a-z-]'"
 	assert_failure
 }
 
@@ -88,12 +93,23 @@ teardown() {
 
 	major="${output##*# v}"
 	[ "$major" -ge 8 ]
+
+	# The v7 commit has no trust step, whatever its comment says.
+	run grep -F 'action-homebrew-bump-formula@1446dca236b0440c6f02723a3f14f13be2c04ab0' "$PUBLISH_WORKFLOW"
+	assert_failure
 }
 
-@test "publish workflow only auto-merges a bump PR its own account opened" {
-	run grep -A4 -F -- '--head "bump-ccblocks-${VERSION}"' "$PUBLISH_WORKFLOW"
-	assert_success
-	assert_output --partial '--author "@me"'
+@test "publish workflow only auto-merges the exact bump branch its own account opened" {
+	run workflow_code "$PUBLISH_WORKFLOW"
+	assert_output --partial 'BRANCH="bump-ccblocks-${VERSION}"'
+	assert_output --partial 'ME=$(gh api user --jq .login)'
+	assert_output --partial 'select(.headRefName == $branch and .author.login == $me)'
+	assert_output --partial '--base master'
+	assert_output --partial 'set -o pipefail'
+
+	# --author would switch gh to search, which matches branch names loosely.
+	run bash -c "$(declare -f workflow_code); workflow_code '$PUBLISH_WORKFLOW' | grep -F -- '--author'"
+	assert_failure
 }
 
 @test "publish workflow does not use the deprecated tap-trust bypass" {
