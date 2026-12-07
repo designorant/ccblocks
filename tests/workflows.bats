@@ -112,6 +112,13 @@ workflow_code() {
 	assert_failure
 }
 
+@test "publish workflow merges the bump PR only after the tap's CI passes" {
+	watch_line=$(workflow_code "$PUBLISH_WORKFLOW" | grep -nE '^[[:space:]]+gh pr checks "\$PR_NUMBER" .*--watch --fail-fast$' | cut -d: -f1)
+	merge_line=$(workflow_code "$PUBLISH_WORKFLOW" | grep -nE '^[[:space:]]+gh pr merge "\$PR_NUMBER"' | cut -d: -f1)
+	[ -n "$watch_line" ] && [ -n "$merge_line" ]
+	[ "$watch_line" -lt "$merge_line" ]
+}
+
 @test "publish workflow does not use the deprecated tap-trust bypass" {
 	run grep -F 'HOMEBREW_NO_REQUIRE_TAP_TRUST' "$PUBLISH_WORKFLOW"
 	assert_failure
