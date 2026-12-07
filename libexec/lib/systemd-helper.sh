@@ -16,15 +16,50 @@ source "$SCRIPT_DIR/common.sh"
 SERVICE_NAME="ccblocks"
 SERVICE_FILE="$HOME/.config/systemd/user/${SERVICE_NAME}@.service"
 TIMER_FILE="$HOME/.config/systemd/user/${SERVICE_NAME}@.timer"
+TIMER_UNIT="${SERVICE_NAME}@default.timer"
+TIMER_LINK="$HOME/.config/systemd/user/timers.target.wants/${TIMER_UNIT}"
 
 # Check if service exists
 service_exists() {
 	[ -f "$SERVICE_FILE" ]
 }
 
-# Check if timer is active
+# Activity and enablement are separate states. A timer can run without
+# being enabled, and stay enabled while stopped.
+
+# Check if the timer is running now
 timer_active() {
-	systemctl --user is-active "${SERVICE_NAME}@*.timer" &>/dev/null
+	systemctl --user is-active "$TIMER_UNIT" &>/dev/null
+}
+
+# Check if the timer starts with the systemd user manager.
+# `is-enabled` also exits 0 for a "static" unit: one without an [Install]
+# section, as ccblocks 1.1.5 and older wrote. Nothing starts a static timer
+# at boot, so only the literal state "enabled" counts.
+timer_enabled() {
+	[ "$(systemctl --user is-enabled "$TIMER_UNIT" 2>/dev/null)" = "enabled" ]
+}
+
+# True when the timer file has no [Install] section, as ccblocks 1.1.5 and
+# older wrote it. systemd cannot enable such a unit.
+timer_unit_is_legacy() {
+	[ -f "$TIMER_FILE" ] && ! grep -q '^\[Install\]' "$TIMER_FILE"
+}
+
+# Fail when the systemd user manager cannot be reached, for example over SSH
+# without a login session. Every probe would then read as "stopped", and a
+# command could report success while the timer keeps firing.
+require_user_manager() {
+	local rc=0
+	systemctl --user is-active "$TIMER_UNIT" &>/dev/null || rc=$?
+
+	# 0: active. 3: inactive. 4: no such unit. Any other code: no manager.
+	case "$rc" in
+	0 | 3 | 4) return 0 ;;
+	esac
+
+	print_error "Cannot reach the systemd user manager. Run this command from a login session of this user." >&2
+	return 1
 }
 
 # Create systemd service and timer files
@@ -80,7 +115,7 @@ Description=ccblocks Scheduling Timer (%i)
 
 [Timer]
 OnCalendar=$oncalendar
-Persistent=true
+Persistent=false
 
 [Install]
 WantedBy=timers.target
@@ -130,7 +165,7 @@ Description=ccblocks Scheduling Timer (%i)
 
 [Timer]
 OnCalendar=$oncalendar
-Persistent=true
+Persistent=false
 
 [Install]
 WantedBy=timers.target
@@ -151,21 +186,55 @@ enable_timer() {
 	systemctl --user daemon-reload
 
 	# Enable and start timer
-	systemctl --user enable "${SERVICE_NAME}@default.timer"
-	systemctl --user start "${SERVICE_NAME}@default.timer"
+	systemctl --user enable "$TIMER_UNIT"
+	systemctl --user start "$TIMER_UNIT"
 
-	print_status "Timer enabled and started"
+	if timer_enabled; then
+		print_status "Timer enabled and started"
+	else
+		# `enable` exits 0 on a unit it cannot enable.
+		print_warning "Timer started, but it will not start again after a reboot."
+		echo "This unit was written by an older ccblocks. Rewrite it with: ccblocks schedule apply <schedule>"
+	fi
 }
 
 # Disable and stop timer
 disable_timer() {
-	if systemctl --user is-enabled "${SERVICE_NAME}@default.timer" &>/dev/null; then
-		systemctl --user stop "${SERVICE_NAME}@default.timer"
-		systemctl --user disable "${SERVICE_NAME}@default.timer"
+	local changed=false
+
+	if timer_active; then
+		systemctl --user stop "$TIMER_UNIT"
+		changed=true
+	fi
+	if timer_enabled; then
+		systemctl --user disable "$TIMER_UNIT"
+		changed=true
+	fi
+
+	if [ "$changed" = true ]; then
 		print_status "Timer disabled and stopped"
 	else
-		print_warning "Timer not enabled"
+		print_warning "Timer not running and not enabled"
 	fi
+}
+
+# Apply rewritten unit files: the timer ends up enabled and running on the new
+# schedule, as `schedule apply` leaves it on macOS.
+reload_timer() {
+	# Stop first. A running timer re-armed by daemon-reload can fire a slot of
+	# the new schedule that has already passed today.
+	if timer_active; then
+		systemctl --user stop "$TIMER_UNIT"
+	fi
+
+	systemctl --user daemon-reload
+	print_status "Systemd user daemon reloaded"
+
+	# Enable as well as start: a unit from ccblocks 1.1.5 or older could not be
+	# enabled, so an upgraded timer would otherwise stop at the next reboot.
+	systemctl --user enable "$TIMER_UNIT"
+	systemctl --user start "$TIMER_UNIT"
+	print_status "Timer enabled and started with the new schedule"
 }
 
 # Start service immediately
@@ -194,7 +263,19 @@ status_service() {
 	fi
 
 	echo ""
-	if systemctl --user is-active "${SERVICE_NAME}@default.timer" &>/dev/null; then
+	if timer_enabled; then
+		echo "Autostart: ✅ Starts with your systemd user session"
+	else
+		if timer_unit_is_legacy; then
+			echo "Autostart: ❌ Not enabled. This unit was written by an older ccblocks."
+			echo "           Rewrite it with: ccblocks schedule apply <schedule>"
+		else
+			echo "Autostart: ❌ Not enabled. Run 'ccblocks resume' to enable it."
+		fi
+	fi
+
+	echo ""
+	if timer_active; then
 		echo "Status: ✅ Timer active"
 		echo ""
 
@@ -227,12 +308,16 @@ status_service() {
 
 # Remove service/timer completely
 remove_service() {
-	if systemctl --user is-active "${SERVICE_NAME}@default.timer" &>/dev/null; then
-		disable_timer
+	if timer_active; then
+		systemctl --user stop "$TIMER_UNIT"
+	fi
+	if timer_enabled; then
+		systemctl --user disable "$TIMER_UNIT"
 	fi
 
-	if service_exists; then
-		rm "$SERVICE_FILE" "$TIMER_FILE"
+	# `disable` leaves the link behind when the timer file is already gone.
+	if [ -L "$TIMER_LINK" ] || [ -f "$SERVICE_FILE" ] || [ -f "$TIMER_FILE" ]; then
+		rm -f "$TIMER_LINK" "$SERVICE_FILE" "$TIMER_FILE"
 		systemctl --user daemon-reload
 		print_status "Removed systemd service and timer files"
 	fi
@@ -280,34 +365,34 @@ main() {
 		create_service_custom "$hours"
 		;;
 	enable)
+		require_user_manager || return 1
 		enable_timer
 		;;
 	disable)
+		require_user_manager || return 1
 		disable_timer
 		;;
 	load)
+		require_user_manager || return 1
 		enable_timer
 		;;
 	unload)
+		require_user_manager || return 1
 		disable_timer
 		;;
 	reload)
-		systemctl --user daemon-reload
-		print_status "Systemd user daemon reloaded"
-
-		# Restart timer if it's enabled to apply changes
-		if systemctl --user is-enabled "${SERVICE_NAME}@default.timer" &>/dev/null; then
-			systemctl --user restart "${SERVICE_NAME}@default.timer"
-			print_status "Timer restarted with new schedule"
-		fi
+		require_user_manager || return 1
+		reload_timer
 		;;
 	start)
 		start_service
 		;;
 	status)
+		require_user_manager || return 1
 		status_service
 		;;
 	remove)
+		require_user_manager || return 1
 		remove_service
 		;;
 	logs)

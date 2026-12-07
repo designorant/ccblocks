@@ -13,6 +13,17 @@ setup() {
     export CCBLOCKS_CONFIG="${TEST_TEMP_DIR}/.config/ccblocks"
     mkdir -p "$CCBLOCKS_CONFIG"
 
+    # Uninstall falls back to direct scheduler cleanup. Keep it away from the
+    # real scheduler: a temporary HOME, and stubs that only log their calls.
+    export HOME="${TEST_TEMP_DIR}/home"
+    mkdir -p "$HOME" "${TEST_TEMP_DIR}/stubs"
+    export SCHEDULER_LOG="${TEST_TEMP_DIR}/scheduler.log"
+    for tool in systemctl launchctl; do
+        printf '#!/bin/sh\necho "%s $*" >>"$SCHEDULER_LOG"\n[ "$1" = list ] && [ -n "$STUB_LAUNCHCTL_LIST" ] && echo "$STUB_LAUNCHCTL_LIST"\nexit 0\n' "$tool" >"${TEST_TEMP_DIR}/stubs/$tool"
+        chmod +x "${TEST_TEMP_DIR}/stubs/$tool"
+    done
+    export PATH="${TEST_TEMP_DIR}/stubs:$PATH"
+
     # Create mock helper script
     create_mock_helper
 }
@@ -289,4 +300,16 @@ restore_helper() {
     # Should show file sizes (KB or B)
     assert_output --partial "small.txt"
     assert_output --partial "medium.txt"
+}
+
+@test "uninstall unloads a loaded LaunchAgent even when its plist is already gone" {
+    [[ "$(uname)" == "Darwin" ]] || skip "macOS only"
+    export STUB_LAUNCHCTL_LIST="-	0	ccblocks"
+
+    run "$SCRIPT" --force
+    restore_helper
+    assert_success
+
+    run grep -E "^launchctl bootout gui/[0-9]+/ccblocks$" "$SCHEDULER_LOG"
+    assert_success
 }

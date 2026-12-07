@@ -141,6 +141,16 @@ ccblocks provides:
 - **macOS**: LaunchAgent (`~/Library/LaunchAgents/ccblocks.plist`)
 - **Linux**: systemd user service (`~/.config/systemd/user/ccblocks@.service`)
 
+**Linux and reboots:** the timer starts with your systemd user session, which begins at your first login. To run triggers before you log in, enable lingering once:
+
+```bash
+sudo loginctl enable-linger "$USER"
+```
+
+A trigger missed while the machine was off does not run late: it would start a block outside your chosen hours.
+
+**Upgrading on Linux from 1.1.5 or older:** run `ccblocks schedule apply <schedule>` once. It rewrites the unit so the timer survives a reboot and a Homebrew upgrade. `ccblocks status` shows whether autostart is enabled.
+
 **Trigger mechanism:**
 1. LaunchAgent/systemd timer fires at scheduled time
 2. Executes `ccblocks-daemon` in your user session
