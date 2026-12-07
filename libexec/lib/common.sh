@@ -192,6 +192,41 @@ run_claude_subscription_trigger() {
 		"Reply exactly: OK"
 }
 
+# Print the daemon script path a scheduler unit should run.
+# Takes the directory that holds this library.
+# A Homebrew install path holds /Cellar/ccblocks/<version>/, which an upgrade
+# removes. The opt symlink always points at the current version, so use that
+# when it resolves.
+resolve_trigger_script() {
+	local lib_dir="$1"
+	local base_dir
+	base_dir="$(cd -P "$lib_dir/.." 2>/dev/null && pwd -P)" || {
+		print_error "ccblocks library directory not found: $lib_dir" >&2
+		return 1
+	}
+
+	local trigger_script="$base_dir/ccblocks-daemon.sh"
+	if [ ! -f "$trigger_script" ]; then
+		trigger_script="$base_dir/libexec/ccblocks-daemon.sh"
+	fi
+	if [ ! -f "$trigger_script" ]; then
+		print_error "ccblocks-daemon.sh not found under $base_dir" >&2
+		return 1
+	fi
+
+	if [[ "$trigger_script" == */Cellar/ccblocks/* ]]; then
+		local brew_prefix="${trigger_script%%/Cellar/ccblocks/*}"
+		local relative_path="${trigger_script#"${brew_prefix}"/Cellar/ccblocks/}"
+		relative_path="${relative_path#*/}" # drop the version component
+		local opt_script="$brew_prefix/opt/ccblocks/${relative_path}"
+		if [ -f "$opt_script" ]; then
+			trigger_script="$opt_script"
+		fi
+	fi
+
+	printf '%s\n' "$trigger_script"
+}
+
 # Get helper script path based on OS
 get_helper_script() {
 	local script_dir="${1:-}"

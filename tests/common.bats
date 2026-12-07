@@ -187,3 +187,104 @@ teardown() {
     run read_schedule_config
     assert_output --partial "custom_hours=0,6,12,18"
 }
+
+# resolve_trigger_script tests
+
+# Create <root>/libexec/{lib,ccblocks-daemon.sh} and print the lib directory.
+make_install_layout() {
+    local root="$1"
+    mkdir -p "$root/libexec/lib"
+    touch "$root/libexec/ccblocks-daemon.sh"
+    (cd "$root/libexec/lib" && pwd -P)
+}
+
+# Link <prefix>/opt/ccblocks to a keg, as Homebrew does.
+link_opt() {
+    local prefix="$1" version="$2"
+    mkdir -p "$prefix/opt"
+    ln -s "../Cellar/ccblocks/$version" "$prefix/opt/ccblocks"
+}
+
+@test "resolve_trigger_script: maps a macOS Homebrew Cellar path to the opt symlink" {
+    local prefix lib_dir
+    prefix="$(cd "$TEST_TEMP_DIR" && pwd -P)/opt/homebrew"
+    lib_dir=$(make_install_layout "$prefix/Cellar/ccblocks/1.1.5")
+    link_opt "$prefix" 1.1.5
+
+    run resolve_trigger_script "$lib_dir"
+    assert_success
+    assert_output "$prefix/opt/ccblocks/libexec/ccblocks-daemon.sh"
+}
+
+@test "resolve_trigger_script: maps a Linuxbrew Cellar path to the opt symlink" {
+    local prefix lib_dir
+    prefix="$(cd "$TEST_TEMP_DIR" && pwd -P)/home/linuxbrew/.linuxbrew"
+    lib_dir=$(make_install_layout "$prefix/Cellar/ccblocks/1.1.5")
+    link_opt "$prefix" 1.1.5
+
+    run resolve_trigger_script "$lib_dir"
+    assert_success
+    assert_output "$prefix/opt/ccblocks/libexec/ccblocks-daemon.sh"
+}
+
+@test "resolve_trigger_script: keeps a source checkout path, normalised" {
+    local root lib_dir
+    root="$(cd "$TEST_TEMP_DIR" && pwd -P)/src/ccblocks"
+    lib_dir=$(make_install_layout "$root")
+
+    run resolve_trigger_script "$lib_dir"
+    assert_success
+    assert_output "$root/libexec/ccblocks-daemon.sh"
+}
+
+@test "resolve_trigger_script: fails when the library directory is gone" {
+    run resolve_trigger_script "${TEST_TEMP_DIR}/no-such-dir/lib"
+    assert_failure
+    assert_output --partial "library directory not found"
+
+    # The caller captures stdout as the path, so the message must not be on it.
+    run bash -c "source '$PROJECT_LIB_DIR/common.sh'; resolve_trigger_script '${TEST_TEMP_DIR}/no-such-dir/lib' 2>/dev/null"
+    assert_failure
+    assert_output ""
+}
+
+@test "resolve_trigger_script: fails when no daemon script exists" {
+    mkdir -p "${TEST_TEMP_DIR}/empty/libexec/lib"
+
+    run resolve_trigger_script "${TEST_TEMP_DIR}/empty/libexec/lib"
+    assert_failure
+    assert_output --partial "ccblocks-daemon.sh not found"
+}
+
+@test "resolve_trigger_script: keeps the Cellar path when the opt symlink is missing" {
+    local prefix lib_dir
+    prefix="$(cd "$TEST_TEMP_DIR" && pwd -P)/opt/homebrew"
+    lib_dir=$(make_install_layout "$prefix/Cellar/ccblocks/1.1.5")
+
+    run resolve_trigger_script "$lib_dir"
+    assert_success
+    assert_output "$prefix/Cellar/ccblocks/1.1.5/libexec/ccblocks-daemon.sh"
+}
+
+@test "resolve_trigger_script: keeps the Cellar path when the opt symlink dangles" {
+    local prefix lib_dir
+    prefix="$(cd "$TEST_TEMP_DIR" && pwd -P)/opt/homebrew"
+    lib_dir=$(make_install_layout "$prefix/Cellar/ccblocks/1.1.5")
+    link_opt "$prefix" 9.9.9
+
+    run resolve_trigger_script "$lib_dir"
+    assert_success
+    assert_output "$prefix/Cellar/ccblocks/1.1.5/libexec/ccblocks-daemon.sh"
+}
+
+@test "resolve_trigger_script: follows a symlinked library directory to the real install" {
+    local root lib_dir
+    root="$(cd "$TEST_TEMP_DIR" && pwd -P)/real"
+    lib_dir=$(make_install_layout "$root")
+    mkdir -p "${TEST_TEMP_DIR}/alias"
+    ln -s "$lib_dir" "${TEST_TEMP_DIR}/alias/lib"
+
+    run resolve_trigger_script "${TEST_TEMP_DIR}/alias/lib"
+    assert_success
+    assert_output "$root/libexec/ccblocks-daemon.sh"
+}
