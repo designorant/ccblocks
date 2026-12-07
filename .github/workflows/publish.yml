@@ -168,17 +168,27 @@ jobs:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           VERSION: ${{ needs.validate.outputs.version }}
         run: |
-          # Wait for PR to be created
-          sleep 5
+          # A failed `gh pr list` must fail the step, not read as "no PR".
+          set -o pipefail
 
-          # Find and merge the bump PR. --head matches a fork's branch of the
-          # same name, so only accept a PR the token's own account opened.
-          PR_NUMBER=$(gh pr list \
-            --repo designorant/homebrew-tap \
-            --head "bump-ccblocks-${VERSION}" \
-            --author "@me" \
-            --json number \
-            --jq '.[0].number // empty')
+          BRANCH="bump-ccblocks-${VERSION}"
+          ME=$(gh api user --jq .login)
+
+          # The bump PR can take a few seconds to appear. --head also matches a
+          # fork's branch of the same name, so accept only this exact branch
+          # opened by the token's own account.
+          PR_NUMBER=""
+          for _ in 1 2 3 4 5 6; do
+            PR_NUMBER=$(gh pr list \
+              --repo designorant/homebrew-tap \
+              --head "$BRANCH" \
+              --base master \
+              --json number,headRefName,author |
+              jq -r --arg branch "$BRANCH" --arg me "$ME" \
+                'map(select(.headRefName == $branch and .author.login == $me)) | .[0].number // empty')
+            [ -n "$PR_NUMBER" ] && break
+            sleep 5
+          done
 
           if [ -n "$PR_NUMBER" ]; then
             gh pr merge "$PR_NUMBER" \
@@ -188,6 +198,6 @@ jobs:
               --body ""
             echo "✓ Merged PR #$PR_NUMBER"
           else
-            echo "⚠ No PR found for bump-ccblocks-${VERSION}"
+            echo "⚠ No PR found for ${BRANCH} opened by ${ME}"
             exit 1
           fi
