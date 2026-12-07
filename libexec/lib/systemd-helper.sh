@@ -16,10 +16,6 @@ source "$SCRIPT_DIR/common.sh"
 SERVICE_NAME="ccblocks"
 SERVICE_FILE="$HOME/.config/systemd/user/${SERVICE_NAME}@.service"
 TIMER_FILE="$HOME/.config/systemd/user/${SERVICE_NAME}@.timer"
-TRIGGER_SCRIPT="$SCRIPT_DIR/../ccblocks-daemon.sh"
-if [ ! -f "$TRIGGER_SCRIPT" ]; then
-	TRIGGER_SCRIPT="$SCRIPT_DIR/../libexec/ccblocks-daemon.sh"
-fi
 
 # Check if service exists
 service_exists() {
@@ -35,6 +31,14 @@ timer_active() {
 create_service() {
 	local schedule="${1:-247}"
 
+	# Only the commands that write a unit need the daemon path, so pause,
+	# status and remove still work when the daemon script is gone.
+	local trigger_script
+	trigger_script="$(resolve_trigger_script "$SCRIPT_DIR")" || return 1
+	# systemd expands % specifiers in unit values; %% is a literal percent.
+	trigger_script="${trigger_script//%/%%}"
+	local unit_path="${PATH//%/%%}"
+
 	# Create systemd user directory if it doesn't exist
 	mkdir -p "$HOME/.config/systemd/user"
 
@@ -46,9 +50,9 @@ After=network.target
 
 [Service]
 Type=oneshot
-ExecStart=$TRIGGER_SCRIPT
+ExecStart="$trigger_script"
 SyslogIdentifier=ccblocks
-Environment=PATH=$PATH
+Environment="PATH=$unit_path"
 EOF
 
 	# Define timer schedules
@@ -89,6 +93,14 @@ EOF
 create_service_custom() {
 	local hours_str="$1"
 
+	# Only the commands that write a unit need the daemon path, so pause,
+	# status and remove still work when the daemon script is gone.
+	local trigger_script
+	trigger_script="$(resolve_trigger_script "$SCRIPT_DIR")" || return 1
+	# systemd expands % specifiers in unit values; %% is a literal percent.
+	trigger_script="${trigger_script//%/%%}"
+	local unit_path="${PATH//%/%%}"
+
 	# Create systemd user directory if it doesn't exist
 	mkdir -p "$HOME/.config/systemd/user"
 
@@ -100,9 +112,9 @@ After=network.target
 
 [Service]
 Type=oneshot
-ExecStart=$TRIGGER_SCRIPT
+ExecStart="$trigger_script"
 SyslogIdentifier=ccblocks
-Environment=PATH=$PATH
+Environment="PATH=$unit_path"
 EOF
 
 	# Convert comma-separated hours to systemd OnCalendar format

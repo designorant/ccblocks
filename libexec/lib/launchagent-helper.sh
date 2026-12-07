@@ -16,24 +16,6 @@ source "$SCRIPT_DIR/common.sh"
 LABEL="ccblocks"
 PLIST_PATH="$HOME/Library/LaunchAgents/ccblocks.plist"
 
-# Resolve TRIGGER_SCRIPT path - use version-independent path for Homebrew
-# If installed via Homebrew, paths contain /Cellar/ccblocks/VERSION/ which breaks on upgrade
-# Replace with /opt/ccblocks/ symlink which always points to current version
-BASE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-TRIGGER_SCRIPT="$BASE_DIR/ccblocks-daemon.sh"
-if [ ! -f "$TRIGGER_SCRIPT" ]; then
-	TRIGGER_SCRIPT="$BASE_DIR/libexec/ccblocks-daemon.sh"
-fi
-if [[ "$TRIGGER_SCRIPT" == */Cellar/ccblocks/* ]]; then
-	# Extract brew prefix (everything before /Cellar/)
-	BREW_PREFIX="${TRIGGER_SCRIPT%%/Cellar/ccblocks/*}"
-	# Preserve relative path after the versioned Cellar segment
-	RELATIVE_PATH="${TRIGGER_SCRIPT#"${BREW_PREFIX}"/Cellar/ccblocks/}"
-	RELATIVE_PATH="${RELATIVE_PATH#*/}" # drop version component
-	# Use opt symlink instead of versioned Cellar path
-	TRIGGER_SCRIPT="$BREW_PREFIX/opt/ccblocks/${RELATIVE_PATH}"
-fi
-
 # Check if LaunchAgent exists
 agent_exists() {
 	[ -f "$PLIST_PATH" ]
@@ -47,6 +29,11 @@ agent_loaded() {
 # Create LaunchAgent plist
 create_plist() {
 	local schedule="${1:-247}"
+
+	# Only the commands that write a unit need the daemon path, so pause,
+	# status and remove still work when the daemon script is gone.
+	local trigger_script
+	trigger_script="$(resolve_trigger_script "$SCRIPT_DIR")" || return 1
 
 	# Define schedule intervals
 	local intervals
@@ -126,7 +113,7 @@ create_plist() {
 
     <key>ProgramArguments</key>
     <array>
-        <string>$TRIGGER_SCRIPT</string>
+        <string>$trigger_script</string>
     </array>
 
     <key>EnvironmentVariables</key>
@@ -157,6 +144,11 @@ EOF
 create_plist_custom() {
 	local hours_str="$1"
 
+	# Only the commands that write a unit need the daemon path, so pause,
+	# status and remove still work when the daemon script is gone.
+	local trigger_script
+	trigger_script="$(resolve_trigger_script "$SCRIPT_DIR")" || return 1
+
 	# Convert comma-separated hours to array
 	IFS=',' read -ra hours_array <<<"$hours_str"
 
@@ -183,7 +175,7 @@ create_plist_custom() {
 
     <key>ProgramArguments</key>
     <array>
-        <string>$TRIGGER_SCRIPT</string>
+        <string>$trigger_script</string>
     </array>
 
     <key>EnvironmentVariables</key>
