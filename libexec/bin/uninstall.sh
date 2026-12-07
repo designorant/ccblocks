@@ -28,7 +28,7 @@ show_removal_plan() {
 	if [ -f "$CONFIG_PATH" ]; then
 		echo "✅ $SCHEDULER_NAME:"
 		echo "   Location: $CONFIG_PATH"
-		if [[ "$OS_TYPE" == "Darwin" ]] && launchctl list | grep -q "ccblocks"; then
+		if [[ "$OS_TYPE" == "Darwin" ]] && launchctl list | grep "ccblocks" >/dev/null; then
 			echo "   Status: Currently loaded (will be unloaded)"
 		elif [[ "$OS_TYPE" == "Linux" ]] && systemctl --user is-active ccblocks@default.timer &>/dev/null; then
 			echo "   Status: Currently active (will be disabled)"
@@ -70,6 +70,8 @@ remove_scheduler() {
 
 	if ! [ -f "$CONFIG_PATH" ]; then
 		print_warning "No $SCHEDULER_NAME found"
+		# A timer file or its enablement link can outlive the main file.
+		fallback_cleanup
 		return 0
 	fi
 
@@ -94,14 +96,14 @@ fallback_cleanup() {
 		# macOS: Unload and remove LaunchAgent
 		local plist_path="$HOME/Library/LaunchAgents/ccblocks.plist"
 
-		if [ -f "$plist_path" ]; then
-			# Try to unload if loaded
-			local uid
-			uid=$(id -u)
-			if launchctl list | grep -w "ccblocks" >/dev/null; then
-				launchctl bootout "gui/$uid/ccblocks" 2>/dev/null || true
-			fi
+		# Unload a loaded job even when its plist is already gone.
+		local uid
+		uid=$(id -u)
+		if launchctl list | grep -w "ccblocks" >/dev/null; then
+			launchctl bootout "gui/$uid/ccblocks" 2>/dev/null || true
+		fi
 
+		if [ -f "$plist_path" ]; then
 			# Remove plist file (ignore permission errors on hardened systems)
 			rm -f "$plist_path" 2>/dev/null || true
 			print_status "Removed LaunchAgent plist: $plist_path"
@@ -139,8 +141,12 @@ fallback_cleanup() {
 		# Remove service and timer files
 		if [ -f "$service_file" ] || [ -f "$timer_file" ]; then
 			rm -f "$service_file" "$timer_file"
-			systemctl --user daemon-reload 2>/dev/null || true
 			print_status "Removed systemd service and timer files"
+		fi
+
+		# Without the user manager the files are gone but a loaded timer is not.
+		if ! systemctl --user daemon-reload 2>/dev/null; then
+			print_warning "Could not reach the systemd user manager. The files are removed, but a timer that is still loaded keeps firing until that manager restarts (a reboot does it)."
 		fi
 	fi
 }
