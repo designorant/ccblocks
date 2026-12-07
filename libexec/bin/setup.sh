@@ -50,7 +50,7 @@ check_claude_cli() {
 	if ! test_output=$(run_claude_subscription_trigger "$claude_bin" 2>&1); then
 		# Matches both "Session limit reached" (older CLI) and
 		# "You've hit your session limit · resets ..." (current CLI)
-		if echo "$test_output" | grep -qi "session limit"; then
+		if grep -qi "session limit" <<<"$test_output"; then
 			print_warning "Claude CLI responded with a session limit message. Setup will continue, but scheduled triggers will wait until the limit resets."
 		else
 			print_error "Claude CLI test failed. Please ensure you're authenticated:"

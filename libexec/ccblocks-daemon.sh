@@ -103,10 +103,10 @@ if [ $rc -eq 0 ]; then
 				echo "[DEBUG] Empty output may indicate ccusage command succeeded but no data available"
 			fi
 		# Check for failure indicators
-		elif echo "$usage_out_trimmed" | grep -qiE "No active blocks|Session expired|No active session"; then
+		elif grep -qiE "No active blocks|Session expired|No active session" <<<"$usage_out_trimmed"; then
 			verify_fail=1
 		# Check for success indicators (more flexible patterns)
-		elif echo "$usage_out_trimmed" | grep -qiE "Time remaining|Current session|Block [0-9]+ \(Current\)|[0-9]+h [0-9]+m|Active block"; then
+		elif grep -qiE "Time remaining|Current session|Block [0-9]+ \(Current\)|[0-9]+h [0-9]+m|Active block" <<<"$usage_out_trimmed"; then
 			verify_fail=0
 		else
 			# Unknown output; do not fail hard, just warn with details
